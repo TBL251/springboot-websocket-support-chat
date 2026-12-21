@@ -35,6 +35,21 @@ WebSocket (RFC 6455) là giao thức truyền thông hai chiều đồng thời 
 
 4. **Closing handshake (đóng kết nối):** Một bên gửi frame `Close` kèm mã trạng thái. Bên còn lại gửi lại frame `Close` rồi giải phóng kết nối TCP.
 
+```mermaid
+sequenceDiagram
+    participant C as Client (Browser)
+    participant S as Server (Spring Boot)
+    C->>S: HTTP GET /ws-chat (Upgrade: websocket, Sec-WebSocket-Key)
+    S-->>C: HTTP 101 Switching Protocols (Sec-WebSocket-Accept)
+    Note over C,S: Kết nối TCP chuyển sang WebSocket (full-duplex)
+    C->>S: Frame (text/binary, có masking)
+    S-->>C: Frame (text/binary)
+    C->>S: Control frame Ping
+    S-->>C: Control frame Pong
+    C->>S: Control frame Close
+    S-->>C: Control frame Close
+```
+
 ### STOMP và SockJS trong Spring Boot
 
 WebSocket thô chỉ truyền text hoặc binary mà không định nghĩa cấu trúc kênh (room, topic). Spring Boot thường kết hợp:
@@ -57,6 +72,34 @@ Luồng dữ liệu trong dự án:
 - REST API hỗ trợ tải dữ liệu ban đầu:
   - `GET /api/rooms`: lấy danh sách phòng đang hoạt động
   - `GET /api/rooms/{roomId}/messages`: lấy tối đa 100 tin nhắn gần nhất của phòng
+
+```mermaid
+sequenceDiagram
+    participant KH as Khách hàng (customer.html)
+    participant BE as Spring Boot (ChatController & Broker)
+    participant NV as Hỗ trợ (support.html)
+
+    NV->>BE: GET /api/rooms
+    BE-->>NV: Danh sách phòng hiện có
+    NV->>BE: Kết nối /ws-chat & SUBSCRIBE /topic/rooms
+
+    KH->>BE: Kết nối /ws-chat & SUBSCRIBE /topic/rooms/{roomId}
+    KH->>BE: SEND /app/chat/{roomId}/join
+    BE-->>KH: Phát JOIN tới /topic/rooms/{roomId}
+    BE-->>NV: Cập nhật phòng mới tới /topic/rooms
+
+    NV->>BE: Chọn phòng -> GET /api/rooms/{roomId}/messages
+    BE-->>NV: Lịch sử tin nhắn gần nhất
+    NV->>BE: SUBSCRIBE /topic/rooms/{roomId}
+
+    KH->>BE: SEND /app/chat/{roomId}/send
+    BE-->>KH: Phát tin nhắn tới /topic/rooms/{roomId}
+    BE-->>NV: Phát tin nhắn tới /topic/rooms/{roomId}
+
+    NV->>BE: SEND /app/chat/{roomId}/send
+    BE-->>KH: Phát phản hồi tới /topic/rooms/{roomId}
+    BE-->>NV: Phát phản hồi tới /topic/rooms/{roomId}
+```
 
 ### Cấu trúc thư mục chính
 
