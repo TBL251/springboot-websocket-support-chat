@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>Nhân viên hỗ trợ - Chat hỗ trợ</title>
+	<link rel="stylesheet" href="/chat.css">
+</head>
+<body>
+	<main class="page">
+		<div class="topbar">
+			<div>
+				<h1>Bảng điều khiển hỗ trợ</h1>
+				<a href="/">← Quay lại trang chọn vai trò</a>
+			</div>
+			<div id="status" class="status">
+				<span class="status-dot"></span>
+				<span class="status-text">Đang kết nối...</span>
+			</div>
+		</div>
+
+		<div class="form-row">
+			<input id="agentNameInput" type="text" value="Nhân viên hỗ trợ" placeholder="Tên nhân viên hỗ trợ" maxlength="40">
+		</div>
+
+		<div class="chat-layout">
+			<aside class="card sidebar">
+				<h2>Phòng đang hoạt động</h2>
+				<div id="roomList" class="room-list">
+					<p class="empty">Chưa có khách hàng nào mở phòng.</p>
+				</div>
+			</aside>
+
+			<section class="card chat-panel">
+				<div class="chat-header">
+					<strong id="activeRoomTitle">Chọn một phòng để bắt đầu trả lời</strong>
+				</div>
+				<div id="messages" class="messages">
+					<p class="empty">Danh sách tin nhắn sẽ hiển thị tại đây.</p>
+				</div>
+				<form id="messageForm" class="composer">
+					<input id="messageInput" type="text" placeholder="Nhập phản hồi cho khách hàng..." maxlength="1000" disabled required>
+					<button id="sendBtn" type="submit" class="btn" disabled>Gửi</button>
+				</form>
+			</section>
+		</div>
+	</main>
+
+	<script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+	<script src="https://cdn.jsdelivr.net/npm/@stomp/stompjs@7/bundles/stomp.umd.min.js"></script>
+	<script src="/chat.js"></script>
+	<script>
+		const statusEl = document.getElementById("status");
+		const agentNameInput = document.getElementById("agentNameInput");
+		const roomListEl = document.getElementById("roomList");
+		const activeRoomTitle = document.getElementById("activeRoomTitle");
+		const messagesEl = document.getElementById("messages");
+		const messageForm = document.getElementById("messageForm");
+		const messageInput = document.getElementById("messageInput");
+		const sendBtn = document.getElementById("sendBtn");
+
+		let stompClient = null;
+		let activeRoomId = null;
+		let activeRoomSub = null;
+		let latestRooms = [];
+
+		function renderRooms(rooms) {
+			latestRooms = rooms;
+			roomListEl.innerHTML = "";
+			if (!rooms || rooms.length === 0) {
+				const empty = document.createElement("p");
+				empty.className = "empty";
+				empty.textContent = "Chưa có khách hàng nào mở phòng.";
+				roomListEl.appendChild(empty);
+				return;
+			}
+
+			rooms.forEach((room) => {
+				const btn = document.createElement("button");
+				btn.type = "button";
+				btn.className = "room-item" + (room.roomId === activeRoomId ? " active" : "");
+
+				const name = document.createElement("div");
+				name.className = "room-name";
+				name.textContent = room.customerName;
+
+				const id = document.createElement("div");
+				id.className = "room-id";
+				id.textContent = `${room.roomId} · ${formatTime(room.updatedAt)}`;
+
+				const preview = document.createElement("div");
+				preview.className = "room-preview";
+				preview.textContent = room.lastMessage || "";
+
+				btn.appendChild(name);
+				btn.appendChild(id);
+				btn.appendChild(preview);
+				btn.addEventListener("click", () => selectRoom(room.roomId, room.customerName));
+				roomListEl.appendChild(btn);
+			});
+		}
+
+		async function selectRoom(roomId, customerName) {
+			if (!stompClient || !stompClient.connected) {
+				return;
+			}
+			activeRoomId = roomId;
+			activeRoomTitle.textContent = `Đang hỗ trợ: ${customerName} (${roomId})`;
+			messageInput.disabled = false;
+			sendBtn.disabled = false;
+			renderRooms(latestRooms);
+
+			if (activeRoomSub) {
+				activeRoomSub.unsubscribe();
+			}
+
+			const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/messages`);
+			messagesEl.innerHTML = "";
+			if (res.ok) {
+				const list = await res.json();
+				if (list.length === 0) {
+					const empty = document.createElement("p");
+					empty.className = "empty";
+					empty.textContent = "Chưa có tin nhắn nào.";
+					messagesEl.appendChild(empty);
+				} else {
+					list.forEach((msg) => renderMessage(messagesEl, msg, "SUPPORT"));
+				}
+			}
+
+			activeRoomSub = stompClient.subscribe(`/topic/rooms/${roomId}`, (frame) => {
+				renderMessage(messagesEl, JSON.parse(frame.body), "SUPPORT");
+			});
+		}
+
+		async function loadInitialRooms() {
+			const res = await fetch("/api/rooms");
+			if (res.ok) {
+				renderRooms(await res.json());
+			}
+		}
+
+		loadInitialRooms();
+
+		stompClient = createStompClient(
+			(client) => {
+				setStatus(statusEl, true, "Đã kết nối WebSocket");
+				client.subscribe("/topic/rooms", (frame) => {
+					renderRooms(JSON.parse(frame.body));
+				});
+			},
+			() => {
+				setStatus(statusEl, false, "Mất kết nối, đang thử lại...");
+				sendBtn.disabled = true;
+			}
+		);
+
+		messageForm.addEventListener("submit", (e) => {
+			e.preventDefault();
+			const content = messageInput.value.trim();
+			const sender = agentNameInput.value.trim() || "Nhân viên hỗ trợ";
+			if (!content || !activeRoomId || !stompClient || !stompClient.connected) {
+				return;
+			}
+			stompClient.publish({
+				destination: `/app/chat/${activeRoomId}/send`,
+				body: JSON.stringify({ roomId: activeRoomId, sender, role: "SUPPORT", type: "CHAT", content })
+			});
+			messageInput.value = "";
+		});
+	</script>
+</body>
+</html>
